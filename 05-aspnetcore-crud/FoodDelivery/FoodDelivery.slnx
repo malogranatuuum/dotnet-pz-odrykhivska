@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="FoodDelivery.Api/FoodDelivery.Api.csproj" />
+  <Project Path="FoodDelivery.DAL/FoodDelivery.DAL.csproj" />
+</Solution>
