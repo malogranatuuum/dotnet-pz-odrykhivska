@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+using FoodDelivery.Api.Errors;
 using FoodDelivery.DAL.Data;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
@@ -10,9 +12,12 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
-        builder.Services.AddControllers();
+        builder.Services.AddControllers()
+            .AddJsonOptions(options =>
+                options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddOpenApi();
         builder.Services.AddProblemDetails();
+        builder.Services.AddExceptionHandler<AppExceptionHandler>();
         builder.Services.AddDbContext<AppDbContext>(options =>
             options.UseSqlite(builder.Configuration.GetConnectionString("Default")));
 
