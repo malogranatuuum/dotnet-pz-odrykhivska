@@ -1,7 +1,9 @@
-﻿using FoodDelivery.Api.Dtos;
+﻿using FoodDelivery.Api.Auth;
+using FoodDelivery.Api.Dtos;
 using FoodDelivery.Api.Errors;
 using FoodDelivery.DAL.Data;
 using FoodDelivery.DAL.Entities;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,6 +11,7 @@ namespace FoodDelivery.Api.Controllers;
 
 [ApiController]
 [Route("api/restaurants")]
+[Authorize(Policy = Policies.AdminOnly)]
 public class RestaurantsController : ControllerBase
 {
     private readonly AppDbContext _db;
@@ -16,17 +19,20 @@ public class RestaurantsController : ControllerBase
     public RestaurantsController(AppDbContext db) => _db = db;
 
     [HttpGet]
+    [AllowAnonymous]
     [ProducesResponseType(200)]
     public async Task<ActionResult<List<RestaurantDto>>> GetAll(CancellationToken ct) =>
         await _db.Restaurants.OrderBy(r => r.Name).Select(r => r.ToDto()).ToListAsync(ct);
 
     [HttpGet("open")]
+    [AllowAnonymous]
     [ProducesResponseType(200)]
     public async Task<ActionResult<List<RestaurantDto>>> GetOpen(CancellationToken ct) =>
         await _db.Restaurants.Where(r => r.IsOpen).OrderBy(r => r.Name)
             .Select(r => r.ToDto()).ToListAsync(ct);
 
     [HttpGet("{id:int}")]
+    [AllowAnonymous]
     [ProducesResponseType(200), ProducesResponseType(404)]
     public async Task<ActionResult<RestaurantDto>> GetById(int id, CancellationToken ct)
     {
@@ -35,6 +41,7 @@ public class RestaurantsController : ControllerBase
     }
 
     [HttpGet("{id:int}/dishes")]
+    [AllowAnonymous]
     [ProducesResponseType(200), ProducesResponseType(404)]
     public async Task<ActionResult<List<DishDto>>> GetDishes(int id, CancellationToken ct)
     {
@@ -45,7 +52,7 @@ public class RestaurantsController : ControllerBase
     }
 
     [HttpPost]
-    [ProducesResponseType(201), ProducesResponseType(400), ProducesResponseType(409)]
+    [ProducesResponseType(201), ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(409)]
     public async Task<ActionResult<RestaurantDto>> Create(SaveRestaurantDto dto, CancellationToken ct)
     {
         await EnsureNameIsFreeAsync(dto.Name, null, ct);
@@ -59,7 +66,7 @@ public class RestaurantsController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [ProducesResponseType(204), ProducesResponseType(400), ProducesResponseType(404), ProducesResponseType(409)]
+    [ProducesResponseType(204), ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404), ProducesResponseType(409)]
     public async Task<IActionResult> Update(int id, SaveRestaurantDto dto, CancellationToken ct)
     {
         var restaurant = await FindAsync(id, ct);
@@ -70,7 +77,7 @@ public class RestaurantsController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
-    [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
+    [ProducesResponseType(204), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404), ProducesResponseType(409)]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
         var restaurant = await FindAsync(id, ct);

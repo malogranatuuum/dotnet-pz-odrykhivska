@@ -1,8 +1,10 @@
-﻿using FoodDelivery.Api.Dtos;
+﻿using FoodDelivery.Api.Auth;
+using FoodDelivery.Api.Dtos;
 using FoodDelivery.Api.Errors;
 using FoodDelivery.Api.Extensions;
 using FoodDelivery.DAL.Data;
 using FoodDelivery.DAL.Entities;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +12,7 @@ namespace FoodDelivery.Api.Controllers;
 
 [ApiController]
 [Route("api/dishes")]
+[Authorize(Policy = Policies.AdminOnly)]
 public class DishesController : ControllerBase
 {
     private readonly AppDbContext _db;
@@ -17,6 +20,7 @@ public class DishesController : ControllerBase
     public DishesController(AppDbContext db) => _db = db;
 
     [HttpGet]
+    [AllowAnonymous]
     [ProducesResponseType(200), ProducesResponseType(400)]
     public async Task<ActionResult<PagedResult<DishListItemDto>>> GetAll(
         [FromQuery] DishQuery query, CancellationToken ct)
@@ -50,6 +54,7 @@ public class DishesController : ControllerBase
     }
 
     [HttpGet("{id:int}")]
+    [AllowAnonymous]
     [ProducesResponseType(200), ProducesResponseType(404)]
     public async Task<ActionResult<DishDetailsDto>> GetById(int id, CancellationToken ct)
     {
@@ -63,7 +68,7 @@ public class DishesController : ControllerBase
     }
 
     [HttpPost]
-    [ProducesResponseType(201), ProducesResponseType(400), ProducesResponseType(404), ProducesResponseType(409)]
+    [ProducesResponseType(201), ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404), ProducesResponseType(409)]
     public async Task<ActionResult<DishDto>> Create(SaveDishDto dto, CancellationToken ct)
     {
         await EnsureCanSaveAsync(dto, null, ct);
@@ -77,7 +82,7 @@ public class DishesController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [ProducesResponseType(204), ProducesResponseType(400), ProducesResponseType(404), ProducesResponseType(409)]
+    [ProducesResponseType(204), ProducesResponseType(400), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404), ProducesResponseType(409)]
     public async Task<IActionResult> Update(int id, SaveDishDto dto, CancellationToken ct)
     {
         var dish = await _db.Dishes.FindAsync([id], ct)
@@ -90,7 +95,7 @@ public class DishesController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
-    [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
+    [ProducesResponseType(204), ProducesResponseType(401), ProducesResponseType(403), ProducesResponseType(404), ProducesResponseType(409)]
     public async Task<IActionResult> Delete(int id, CancellationToken ct)
     {
         var dish = await _db.Dishes.FindAsync([id], ct)

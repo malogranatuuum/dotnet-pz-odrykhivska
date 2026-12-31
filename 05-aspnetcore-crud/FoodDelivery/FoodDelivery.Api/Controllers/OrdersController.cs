@@ -1,8 +1,10 @@
-﻿using FoodDelivery.Api.Dtos;
+﻿using FoodDelivery.Api.Auth;
+using FoodDelivery.Api.Dtos;
 using FoodDelivery.Api.Errors;
 using FoodDelivery.Api.Extensions;
 using FoodDelivery.DAL.Data;
 using FoodDelivery.DAL.Entities;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +12,8 @@ namespace FoodDelivery.Api.Controllers;
 
 [ApiController]
 [Route("api/orders")]
+[Authorize]
+[ProducesResponseType(401), ProducesResponseType(403)]
 public class OrdersController : ControllerBase
 {
     private readonly AppDbContext _db;
@@ -21,40 +25,57 @@ public class OrdersController : ControllerBase
     public async Task<ActionResult<PagedResult<OrderListItemDto>>> GetAll(
         [FromQuery] OrderQuery query, CancellationToken ct)
     {
-        IQueryable<Order> orders = _db.Orders;
+        var ownId = await GetOwnCustomerIdAsync(ct);
+        return await QueryOrdersAsync(query, ownId, ct);
+    }
 
-        if (query.Status is not null)
-            orders = orders.Where(o => o.Status == query.Status);
+    [HttpGet("/api/me/orders")]
+    [ProducesResponseType(200), ProducesResponseType(400)]
+    public async Task<ActionResult<PagedResult<OrderListItemDto>>> GetMine(
+        [FromQuery] OrderQuery query, CancellationToken ct)
+    {
+        var customerId = await FindCurrentCustomerIdAsync(ct);
+        if (customerId is null)
+            return new PagedResult<OrderListItemDto>([], query.Page, query.PageSize, 0);
 
-        if (query.RestaurantId is not null)
-            orders = orders.Where(o => o.Items.Any(i => i.Dish.RestaurantId == query.RestaurantId));
+        return await QueryOrdersAsync(query, customerId, ct);
+    }
 
-        orders = query.Desc
-            ? orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id)
-            : orders.OrderBy(o => o.CreatedAt).ThenBy(o => o.Id);
+    [HttpGet("/api/customers/{customerId:int}/orders")]
+    [Authorize(Policy = Policies.StaffOnly)]
+    [ProducesResponseType(200), ProducesResponseType(400), ProducesResponseType(404)]
+    public async Task<ActionResult<PagedResult<OrderListItemDto>>> GetByCustomer(
+        int customerId, [FromQuery] OrderQuery query, CancellationToken ct)
+    {
+        if (!await _db.Customers.AnyAsync(c => c.Id == customerId, ct))
+            throw new NotFoundException("Клієнт", customerId);
 
-        return await orders
-            .Select(o => new OrderListItemDto(
-                o.Id,
-                o.Customer.FullName,
-                o.Items.Select(i => i.Dish.Restaurant.Name).FirstOrDefault(),
-                o.CreatedAt,
-                o.Status,
-                o.Items.Sum(i => i.Quantity * i.UnitPrice)))
-            .ToPagedResultAsync(query, ct);
+        return await QueryOrdersAsync(query, customerId, ct);
     }
 
     [HttpGet("{id:int}")]
     [ProducesResponseType(200), ProducesResponseType(404)]
-    public async Task<ActionResult<OrderDetailsDto>> GetById(int id, CancellationToken ct) =>
-        await LoadDetailsAsync(id, ct) ?? throw new NotFoundException("Замовлення", id);
+    public async Task<ActionResult<OrderDetailsDto>> GetById(int id, CancellationToken ct)
+    {
+        var order = await LoadDetailsAsync(id, ct) ?? throw new NotFoundException("Замовлення", id);
+        await EnsureOwnerAsync(order.CustomerId, ct);
+        return order;
+    }
 
     [HttpPost]
     [ProducesResponseType(201), ProducesResponseType(400), ProducesResponseType(404)]
     public async Task<ActionResult<OrderDetailsDto>> Create(CreateOrderDto dto, CancellationToken ct)
     {
-        var customer = await _db.Customers.FindAsync([dto.CustomerId], ct)
-            ?? throw new NotFoundException("Клієнт", dto.CustomerId);
+        // Для Customer профіль береться з токена, поле з тіла ігнорується
+        var customerId = await GetOwnCustomerIdAsync(ct) ?? dto.CustomerId;
+        if (customerId is null)
+        {
+            ModelState.AddModelError(nameof(dto.CustomerId), "Вкажіть клієнта");
+            return ValidationProblem();
+        }
+
+        var customer = await _db.Customers.FindAsync([customerId.Value], ct)
+            ?? throw new NotFoundException("Клієнт", customerId);
 
         var order = new Order
         {
@@ -80,7 +101,6 @@ public class OrdersController : ControllerBase
         var dish = await _db.Dishes.FindAsync([dto.DishId], ct)
             ?? throw new NotFoundException("Страва", dto.DishId);
 
-        // У базі пара (замовлення, страва) унікальна
         if (await _db.OrderItems.AnyAsync(i => i.OrderId == id && i.DishId == dish.Id, ct))
             throw new ConflictException("Ця страва вже є в замовленні, змініть її кількість");
 
@@ -127,16 +147,19 @@ public class OrdersController : ControllerBase
     }
 
     [HttpPost("{id:int}/start-cooking")]
+    [Authorize(Policy = Policies.StaffOnly)]
     [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
     public Task<IActionResult> StartCooking(int id, CancellationToken ct) =>
         ChangeStatusAsync(id, OrderStatus.New, OrderStatus.Cooking, ct);
 
     [HttpPost("{id:int}/dispatch")]
+    [Authorize(Policy = Policies.StaffOnly)]
     [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
     public Task<IActionResult> Dispatch(int id, CancellationToken ct) =>
         ChangeStatusAsync(id, OrderStatus.Cooking, OrderStatus.OnTheWay, ct);
 
     [HttpPost("{id:int}/deliver")]
+    [Authorize(Policy = Policies.StaffOnly)]
     [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
     public Task<IActionResult> Deliver(int id, CancellationToken ct) =>
         ChangeStatusAsync(id, OrderStatus.OnTheWay, OrderStatus.Delivered, ct);
@@ -145,6 +168,63 @@ public class OrdersController : ControllerBase
     [ProducesResponseType(204), ProducesResponseType(404), ProducesResponseType(409)]
     public Task<IActionResult> Cancel(int id, CancellationToken ct) =>
         ChangeStatusAsync(id, OrderStatus.New, OrderStatus.Cancelled, ct);
+
+    // ---- Допоміжні методи ----
+
+    private async Task<PagedResult<OrderListItemDto>> QueryOrdersAsync(
+        OrderQuery query, int? customerId, CancellationToken ct)
+    {
+        IQueryable<Order> orders = _db.Orders;
+
+        if (customerId is not null)
+            orders = orders.Where(o => o.CustomerId == customerId);
+
+        if (query.Status is not null)
+            orders = orders.Where(o => o.Status == query.Status);
+
+        if (query.RestaurantId is not null)
+            orders = orders.Where(o => o.Items.Any(i => i.Dish.RestaurantId == query.RestaurantId));
+
+        orders = query.Desc
+            ? orders.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id)
+            : orders.OrderBy(o => o.CreatedAt).ThenBy(o => o.Id);
+
+        return await orders
+            .Select(o => new OrderListItemDto(
+                o.Id,
+                o.Customer.FullName,
+                o.Items.Select(i => i.Dish.Restaurant.Name).FirstOrDefault(),
+                o.CreatedAt,
+                o.Status,
+                o.Items.Sum(i => i.Quantity * i.UnitPrice)))
+            .ToPagedResultAsync(query, ct);
+    }
+
+    private async Task<int?> FindCurrentCustomerIdAsync(CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        return await _db.Customers
+            .Where(c => c.UserId == userId)
+            .Select(c => (int?)c.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    // null означає без обмеження (Staff, Admin)
+    private async Task<int?> GetOwnCustomerIdAsync(CancellationToken ct)
+    {
+        if (User.IsStaff())
+            return null;
+
+        return await FindCurrentCustomerIdAsync(ct)
+            ?? throw new ForbiddenException("Обліковий запис не має профілю клієнта");
+    }
+
+    private async Task EnsureOwnerAsync(int customerId, CancellationToken ct)
+    {
+        var ownId = await GetOwnCustomerIdAsync(ct);
+        if (ownId is not null && ownId != customerId)
+            throw new ForbiddenException("Замовлення належить іншому клієнту");
+    }
 
     private async Task<OrderDetailsDto?> LoadDetailsAsync(int id, CancellationToken ct) =>
         await _db.Orders
@@ -159,9 +239,13 @@ public class OrdersController : ControllerBase
                 o.Items.Sum(i => i.Quantity * i.UnitPrice)))
             .FirstOrDefaultAsync(ct);
 
-    private async Task<Order> FindOrderAsync(int id, CancellationToken ct) =>
-        await _db.Orders.FindAsync([id], ct)
+    private async Task<Order> FindOrderAsync(int id, CancellationToken ct)
+    {
+        var order = await _db.Orders.FindAsync([id], ct)
             ?? throw new NotFoundException("Замовлення", id);
+        await EnsureOwnerAsync(order.CustomerId, ct);
+        return order;
+    }
 
     private async Task<OrderItem> FindItemAsync(int orderId, int lineId, CancellationToken ct) =>
         await _db.OrderItems.FirstOrDefaultAsync(i => i.Id == lineId && i.OrderId == orderId, ct)
